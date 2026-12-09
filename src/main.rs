@@ -44,6 +44,10 @@ enum Action {
     ChangeProjectsRoot,
     SetX11(bool),
     SetDeleteZip(bool),
+    SetShaderCacheGb(u32),
+    SetDisableTooltips(bool),
+    SetDisableMangohud(bool),
+    ClearShaderCache,
     ChangeRoot,
     InstallZip,
     AddEngineFolder,
@@ -81,6 +85,8 @@ struct App {
     tab: Tab,
     message: Option<(String, bool, Instant)>,
     confirm: Option<Confirm>,
+    /// Bytes in the editor's shader cache, measured on refresh.
+    shader_cache_used: u64,
 }
 
 impl App {
@@ -101,6 +107,7 @@ impl App {
             confirm: None,
             ready_downloads: Vec::new(),
             ignored_downloads: HashSet::new(),
+            shader_cache_used: 0,
         };
         app.refresh();
         app.scan_projects_root();
@@ -133,6 +140,7 @@ impl App {
         self.engines = engine::scan(&self.cfg.engines_root, &self.cfg.extra_engines);
         self.regs = registry::installations();
         self.projects = self.cfg.projects.iter().map(|p| project::load(p)).collect();
+        self.shader_cache_used = engine::dir_size(&engine::shader_cache_dir());
     }
 
     fn save(&mut self) {
@@ -212,6 +220,27 @@ impl App {
                 self.cfg.delete_zip_after_install = v;
                 self.save();
             }
+            Action::SetShaderCacheGb(v) => {
+                self.cfg.shader_cache_gb = v;
+                self.save();
+            }
+            Action::SetDisableTooltips(v) => {
+                self.cfg.disable_tooltips = v;
+                self.save();
+            }
+            Action::SetDisableMangohud(v) => {
+                self.cfg.disable_mangohud = v;
+                self.save();
+            }
+            Action::ClearShaderCache => {
+                let dir = engine::shader_cache_dir();
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => self.info("Shader cache cleared; shaders will rebuild on the next launch"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.info("Shader cache is already empty"),
+                    Err(e) => self.err(format!("Could not clear shader cache: {e}")),
+                }
+                self.shader_cache_used = engine::dir_size(&dir);
+            }
             Action::ChangeRoot => {
                 if let Some(dir) = rfd::FileDialog::new()
                     .set_title("Folder that holds your engine versions")
@@ -255,7 +284,7 @@ impl App {
             }
             Action::Launch(i) => {
                 let e = &self.engines[i];
-                match engine::launch(e, None, self.cfg.use_x11) {
+                match engine::launch(e, None, &self.cfg) {
                     Ok(()) => self.info(format!("Launching Unreal Editor {}…", e.version)),
                     Err(err) => self.err(format!("Could not launch: {err}")),
                 }
@@ -328,7 +357,7 @@ impl App {
             }
             Action::OpenProject(pi, ei) => {
                 let (p, e) = (&self.projects[pi], &self.engines[ei]);
-                match engine::launch(e, Some(&p.path), self.cfg.use_x11) {
+                match engine::launch(e, Some(&p.path), &self.cfg) {
                     Ok(()) => self.info(format!("Opening {} in Unreal Editor {}…", p.name, e.version)),
                     Err(err) => self.err(format!("Could not launch: {err}")),
                 }
@@ -429,6 +458,60 @@ impl App {
             let mut del = self.cfg.delete_zip_after_install;
             if ui.checkbox(&mut del, "Delete zip after install").changed() {
                 actions.push(Action::SetDeleteZip(del));
+            }
+        });
+        ui.horizontal(|ui| {
+            let mut tips = self.cfg.disable_tooltips;
+            if ui
+                .checkbox(&mut tips, "Disable editor tooltips")
+                .on_hover_text(
+                    "Starts the editor with Slate.EnableTooltips=0. On Linux each tooltip is its own \
+                     Vulkan window and hovering the UI can drop the frame rate badly.\n\
+                     Takes effect the next time you launch the editor.",
+                )
+                .changed()
+            {
+                actions.push(Action::SetDisableTooltips(tips));
+            }
+            let mut mango = self.cfg.disable_mangohud;
+            if ui
+                .checkbox(&mut mango, "Disable MangoHud")
+                .on_hover_text(
+                    "Keeps the MangoHud overlay out of the editor even if MANGOHUD=1 is set \
+                     system-wide. Games are not affected.",
+                )
+                .changed()
+            {
+                actions.push(Action::SetDisableMangohud(mango));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("NVIDIA shader cache:")
+                .on_hover_text(
+                    "Gives the editor its own NVIDIA shader cache instead of the shared one, \
+                     which the Linux driver caps at 1 GB. Unreal 5 easily outgrows that, so \
+                     shaders get thrown out and rebuilt, which causes stutter.\n\
+                     Only the editor started from here uses it; games and other apps are untouched.\n\
+                     0 = off (driver default). Takes effect the next time you launch the editor.",
+                );
+            let mut gb = self.cfg.shader_cache_gb;
+            if ui
+                .add(egui::DragValue::new(&mut gb).range(0..=100).suffix(" GB"))
+                .changed()
+            {
+                actions.push(Action::SetShaderCacheGb(gb));
+            }
+            if self.cfg.shader_cache_gb == 0 {
+                ui.weak("off, using the driver's shared 1 GB cache");
+            } else {
+                ui.weak(format!("{} used", jobs::gib(self.shader_cache_used)));
+            }
+            if ui
+                .small_button("Clear")
+                .on_hover_text("Delete the editor's shader cache. It rebuilds itself, with some stutter at first.")
+                .clicked()
+            {
+                actions.push(Action::ClearShaderCache);
             }
         });
         ui.add_space(6.0);

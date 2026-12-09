@@ -125,3 +125,76 @@ fn download_watcher_waits_for_finished_zip() {
     assert!(jobs::finished_downloads(&dl, &root).is_empty());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+fn cfg(x11: bool, gb: u32, tooltips_off: bool, mango_off: bool) -> crate::config::Config {
+    crate::config::Config {
+        use_x11: x11,
+        shader_cache_gb: gb,
+        disable_tooltips: tooltips_off,
+        disable_mangohud: mango_off,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn editor_env_shader_cache() {
+    let dir = PathBuf::from("/tmp/uvm-cache");
+    let env = engine::editor_env(&cfg(false, 10, false, false), &dir);
+    let get = |k: &str| env.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+    assert_eq!(get("__GL_SHADER_DISK_CACHE_PATH").as_deref(), Some("/tmp/uvm-cache"));
+    assert_eq!(get("__GL_SHADER_DISK_CACHE_SIZE").as_deref(), Some("10737418240"));
+    assert_eq!(get("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP").as_deref(), Some("1"));
+    assert_eq!(get("SDL_VIDEODRIVER"), None);
+    assert_eq!(get("DISABLE_MANGOHUD"), None);
+
+    // Everything off but x11.
+    let env = engine::editor_env(&cfg(true, 0, false, false), &dir);
+    assert_eq!(env, vec![("SDL_VIDEODRIVER".to_string(), "x11".to_string())]);
+}
+
+#[test]
+fn tooltips_and_mangohud_options() {
+    let dir = PathBuf::from("/tmp/uvm-cache");
+    let on = cfg(false, 0, true, true);
+    let env = engine::editor_env(&on, &dir);
+    assert!(env.contains(&("DISABLE_MANGOHUD".to_string(), "1".to_string())));
+    assert!(env.contains(&("MANGOHUD".to_string(), "0".to_string())));
+    assert_eq!(engine::editor_args(&on), vec!["-ini:Engine:[SystemSettings]:Slate.EnableTooltips=0".to_string()]);
+    assert!(engine::editor_args(&cfg(false, 0, false, true)).is_empty());
+}
+
+#[test]
+fn old_config_gets_default_shader_cache() {
+    let cfg: crate::config::Config = serde_json::from_str(r#"{"use_x11":false}"#).unwrap();
+    assert_eq!(cfg.shader_cache_gb, 10);
+    assert!(cfg.disable_tooltips && cfg.disable_mangohud);
+    assert!(!cfg.use_x11);
+}
+
+#[test]
+fn launch_passes_shader_cache_env() {
+    let root = tmpdir("launch-env");
+    let bin = root.join("Engine/Binaries/Linux");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(root.join("Engine/Build")).unwrap();
+    std::fs::write(root.join("Engine/Build/Build.version"), br#"{"MajorVersion":5,"MinorVersion":9,"PatchVersion":0}"#).unwrap();
+    let out = root.join("env.txt");
+    let script = format!("#!/bin/sh\n{{ env; echo \"ARGS=$*\"; }} > '{}.tmp' && mv '{0}.tmp' '{0}'\n", out.display());
+    std::fs::write(bin.join("UnrealEditor"), script).unwrap();
+    std::fs::set_permissions(bin.join("UnrealEditor"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let e = engine::Engine::from_dir(&root, false).unwrap();
+    engine::launch(&e, None, &cfg(false, 3, true, true)).unwrap();
+    for _ in 0..50 {
+        if out.exists() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let env = std::fs::read_to_string(&out).unwrap();
+    assert!(env.contains("__GL_SHADER_DISK_CACHE_SIZE=3221225472"));
+    assert!(env.contains("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1"));
+    assert!(env.contains(&format!("__GL_SHADER_DISK_CACHE_PATH={}", engine::shader_cache_dir().display())));
+    assert!(env.contains("DISABLE_MANGOHUD=1"));
+    assert!(env.contains("ARGS=-ini:Engine:[SystemSettings]:Slate.EnableTooltips=0"));
+    assert!(engine::shader_cache_dir().is_dir());
+    let _ = std::fs::remove_dir_all(&root);
+}
