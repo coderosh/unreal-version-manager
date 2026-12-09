@@ -1,3 +1,4 @@
+use crate::config::Config;
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -141,10 +142,71 @@ pub fn spawn_detached(
     Ok(())
 }
 
-pub fn launch(engine: &Engine, project: Option<&Path>, x11: bool) -> std::io::Result<()> {
-    let args: Vec<&Path> = project.into_iter().collect();
-    let envs: &[(&str, &str)] = if x11 { &[("SDL_VIDEODRIVER", "x11")] } else { &[] };
-    spawn_detached(&engine.editor, &args, engine.editor.parent(), envs)
+/// The editor's own NVIDIA shader cache folder, kept apart from the shared
+/// ~/.cache/nvidia/GLCache so other apps can't push Unreal's shaders out of it.
+pub fn shader_cache_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("unreal-version-manager")
+        .join("nvidia-shader-cache")
+}
+
+/// Environment the editor is started with. `shader_cache_gb` = 0 leaves the
+/// NVIDIA driver's defaults alone.
+pub fn editor_env(cfg: &Config, cache_dir: &Path) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if cfg.use_x11 {
+        env.push(("SDL_VIDEODRIVER".into(), "x11".into()));
+    }
+    if cfg.shader_cache_gb > 0 {
+        let bytes = u64::from(cfg.shader_cache_gb) * 1024 * 1024 * 1024;
+        env.push(("__GL_SHADER_DISK_CACHE".into(), "1".into()));
+        env.push(("__GL_SHADER_DISK_CACHE_PATH".into(), cache_dir.display().to_string()));
+        env.push(("__GL_SHADER_DISK_CACHE_SIZE".into(), bytes.to_string()));
+        // Without this the driver still trims the cache back to its built-in limit.
+        env.push(("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP".into(), "1".into()));
+    }
+    if cfg.disable_mangohud {
+        // MangoHud's Vulkan layer turns on with MANGOHUD=1 and has DISABLE_MANGOHUD=1
+        // as its off switch; set both so a system-wide MANGOHUD=1 doesn't reach the editor.
+        env.push(("MANGOHUD".into(), "0".into()));
+        env.push(("DISABLE_MANGOHUD".into(), "1".into()));
+    }
+    env
+}
+
+/// Extra editor command-line arguments, after the project path.
+pub fn editor_args(cfg: &Config) -> Vec<String> {
+    let mut args = Vec::new();
+    if cfg.disable_tooltips {
+        args.push("-ini:Engine:[SystemSettings]:Slate.EnableTooltips=0".into());
+    }
+    args
+}
+
+pub fn launch(engine: &Engine, project: Option<&Path>, cfg: &Config) -> std::io::Result<()> {
+    let extra = editor_args(cfg);
+    let mut args: Vec<&Path> = project.into_iter().collect();
+    args.extend(extra.iter().map(Path::new));
+    let dir = shader_cache_dir();
+    if cfg.shader_cache_gb > 0 {
+        std::fs::create_dir_all(&dir)?;
+    }
+    let env = editor_env(cfg, &dir);
+    let envs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    spawn_detached(&engine.editor, &args, engine.editor.parent(), &envs)
+}
+
+/// Bytes used by the files directly in `dir` (the NVIDIA cache is flat, plus one level).
+pub fn dir_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 /// Opens a URL in the default browser.

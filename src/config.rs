@@ -19,6 +19,14 @@ pub struct Config {
     pub use_x11: bool,
     /// Remove the zip once it's installed (they're ~20-40 GB).
     pub delete_zip_after_install: bool,
+    /// Size of the editor's own NVIDIA shader cache, in GB. 0 = use the driver's
+    /// shared cache (~/.cache/nvidia/GLCache, capped at 1 GB on Linux).
+    pub shader_cache_gb: u32,
+    /// Start the editor with Slate.EnableTooltips=0. Each tooltip is its own Vulkan
+    /// window on Linux and can drop the editor's frame rate badly.
+    pub disable_tooltips: bool,
+    /// Keep the MangoHud overlay out of the editor even when it's on system-wide.
+    pub disable_mangohud: bool,
 }
 
 impl Default for Config {
@@ -31,6 +39,9 @@ impl Default for Config {
             downloads_dir: dirs::download_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Downloads")),
             use_x11: true,
             delete_zip_after_install: false,
+            shader_cache_gb: 10,
+            disable_tooltips: true,
+            disable_mangohud: true,
         }
     }
 }
